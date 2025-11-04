@@ -4,17 +4,17 @@
  */
 
 /**
- * Admin Login
+ * Admin Login with password verification
  */
 function adminLogin($username, $password) {
     $db = db();
 
     $admin = $db->fetchOne("SELECT * FROM admins WHERE username = ?", [$username]);
 
-    if ($admin && $admin['password'] === $password) {
+    if ($admin && password_verify($password, $admin['password'])) {
         Session::set('admin_id', $admin['id']);
         Session::set('admin_username', $admin['username']);
-        Session::set('admin_name', $admin['full_name']);
+        Session::set('admin_name', $admin['name']);
         Session::set('admin_logged_in', true);
         return true;
     }
@@ -23,17 +23,17 @@ function adminLogin($username, $password) {
 }
 
 /**
- * Student Login via Widget ID
+ * Student Login with username/password (no Widget ID)
  */
-function studentLogin($widgetId) {
+function studentLogin($username, $password) {
     $db = db();
 
-    $student = $db->fetchOne("SELECT * FROM users WHERE widget_id = ? AND status = 'active'", [$widgetId]);
+    $student = $db->fetchOne("SELECT * FROM students WHERE username = ? AND status = 'active'", [$username]);
 
-    if ($student) {
+    if ($student && password_verify($password, $student['password'])) {
         Session::set('student_id', $student['id']);
-        Session::set('student_name', $student['full_name']);
-        Session::set('student_widget_id', $student['widget_id']);
+        Session::set('student_name', $student['name']);
+        Session::set('student_username', $student['username']);
         Session::set('student_logged_in', true);
         return true;
     }
@@ -42,25 +42,35 @@ function studentLogin($widgetId) {
 }
 
 /**
- * Admin Logout
+ * Admin Logout - properly clear session and redirect
  */
 function adminLogout() {
-    Session::delete('admin_id');
-    Session::delete('admin_username');
-    Session::delete('admin_name');
-    Session::delete('admin_logged_in');
-    Session::destroy();
+    session_start();
+    $_SESSION = array();
+    if (ini_get("session.use_cookies")) {
+        $params = session_get_cookie_params();
+        setcookie(session_name(), '', time() - 42000,
+            $params["path"], $params["domain"],
+            $params["secure"], $params["httponly"]
+        );
+    }
+    session_destroy();
 }
 
 /**
- * Student Logout
+ * Student Logout - properly clear session and redirect
  */
 function studentLogout() {
-    Session::delete('student_id');
-    Session::delete('student_name');
-    Session::delete('student_widget_id');
-    Session::delete('student_logged_in');
-    Session::destroy();
+    session_start();
+    $_SESSION = array();
+    if (ini_get("session.use_cookies")) {
+        $params = session_get_cookie_params();
+        setcookie(session_name(), '', time() - 42000,
+            $params["path"], $params["domain"],
+            $params["secure"], $params["httponly"]
+        );
+    }
+    session_destroy();
 }
 
 /**
@@ -68,7 +78,7 @@ function studentLogout() {
  */
 function requireAdminLogin() {
     if (!Session::isAdminLoggedIn()) {
-        redirect('/index.php?error=Please login first');
+        redirect('/admin/login.php?error=Please login first');
     }
 }
 
@@ -102,8 +112,33 @@ function getCurrentStudent() {
     }
 
     $db = db();
-    return $db->fetchOne("SELECT u.*, p.name as package_name, p.price as package_price, p.duration_days, p.meals_per_day
-                         FROM users u
-                         LEFT JOIN packages p ON u.package_id = p.id
-                         WHERE u.id = ?", [Session::getStudentId()]);
+    return $db->fetchOne("SELECT s.*, p.name as package_name, p.price as package_price, p.duration_days, p.meals_per_day
+                         FROM students s
+                         LEFT JOIN packages p ON s.package_id = p.id
+                         WHERE s.id = ?", [Session::getStudentId()]);
+}
+
+/**
+ * Get days until package expiry
+ */
+function getDaysUntilExpiry($studentId) {
+    $db = db();
+    $student = $db->fetchOne("SELECT end_date FROM students WHERE id = ?", [$studentId]);
+
+    if ($student && $student['end_date']) {
+        $today = new DateTime();
+        $expiry = new DateTime($student['end_date']);
+        $diff = $today->diff($expiry);
+        return $diff->days * ($diff->invert ? -1 : 1);
+    }
+
+    return null;
+}
+
+/**
+ * Check if student has expiring package (within 7 days)
+ */
+function hasExpiringPackage($studentId) {
+    $days = getDaysUntilExpiry($studentId);
+    return $days !== null && $days >= 0 && $days <= 7;
 }

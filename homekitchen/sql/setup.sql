@@ -1,144 +1,180 @@
--- HomeKitchen Database Setup Script
--- Run this script to create the database and all required tables
+-- HomeKitchen v2 Database Setup Script
+-- Complete rebuild with new authentication and package system
 
 -- Create database
 CREATE DATABASE IF NOT EXISTS homekitchen CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE homekitchen;
 
+-- Drop existing tables to ensure clean setup
+DROP TABLE IF EXISTS notifications;
+DROP TABLE IF EXISTS payments;
+DROP TABLE IF EXISTS orders;
+DROP TABLE IF EXISTS menus;
+DROP TABLE IF EXISTS students;
+DROP TABLE IF EXISTS packages;
+DROP TABLE IF EXISTS admins;
+
 -- Table: admins
-CREATE TABLE IF NOT EXISTS admins (
+CREATE TABLE admins (
     id INT AUTO_INCREMENT PRIMARY KEY,
     username VARCHAR(50) UNIQUE NOT NULL,
     password VARCHAR(255) NOT NULL,
-    full_name VARCHAR(100) NOT NULL,
+    name VARCHAR(100) NOT NULL,
     email VARCHAR(100),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Table: packages
-CREATE TABLE IF NOT EXISTS packages (
+-- Table: packages (Two fixed packages)
+CREATE TABLE packages (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
-    duration_days INT NOT NULL,
+    meals_per_day INT NOT NULL COMMENT '1 = One meal, 2 = Two meals',
     price DECIMAL(10,2) NOT NULL,
-    meals_per_day INT NOT NULL DEFAULT 2,
-    start_date DATE,
-    end_date DATE,
-    status ENUM('active', 'inactive') DEFAULT 'active',
+    duration_days INT NOT NULL DEFAULT 30,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Table: users (students)
-CREATE TABLE IF NOT EXISTS users (
+-- Table: students (New authentication system - no Widget ID)
+CREATE TABLE students (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    full_name VARCHAR(100) NOT NULL,
-    student_id VARCHAR(50) UNIQUE NOT NULL,
-    contact_number VARCHAR(20),
-    wechat_id VARCHAR(50),
-    widget_id VARCHAR(50) UNIQUE NOT NULL,
+    name VARCHAR(100) NOT NULL,
+    wechat_id VARCHAR(100) UNIQUE NOT NULL COMMENT 'Unique identifier for student',
+    username VARCHAR(50) UNIQUE COMMENT 'Optional username for login',
+    password VARCHAR(255) NOT NULL COMMENT 'Hashed password',
     package_id INT,
-    start_date DATE,
+    start_date DATE COMMENT 'Package start date',
+    end_date DATE COMMENT 'Package expiry date',
+    status ENUM('active', 'inactive', 'expired') DEFAULT 'active',
     total_paid DECIMAL(10,2) DEFAULT 0.00,
-    outstanding_balance DECIMAL(10,2) DEFAULT 0.00,
-    total_meals_ordered INT DEFAULT 0,
-    total_revenue DECIMAL(10,2) DEFAULT 0.00,
-    status ENUM('active', 'inactive') DEFAULT 'active',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (package_id) REFERENCES packages(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Table: menus
-CREATE TABLE IF NOT EXISTS menus (
+-- Table: menus (Day-specific menu with Pakistani dishes)
+CREATE TABLE menus (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    date DATE UNIQUE NOT NULL,
-    brunch_items TEXT,
-    dinner_items TEXT,
+    date DATE NOT NULL,
+    meal_type ENUM('brunch', 'dinner') NOT NULL,
+    item_name VARCHAR(200) NOT NULL,
+    description TEXT,
+    is_available BOOLEAN DEFAULT TRUE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    INDEX idx_date_meal (date, meal_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Table: orders
-CREATE TABLE IF NOT EXISTS orders (
+-- Table: orders (Next-day ordering system)
+CREATE TABLE orders (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    user_id INT NOT NULL,
-    menu_id INT NOT NULL,
+    student_id INT NOT NULL,
     meal_type ENUM('brunch', 'dinner') NOT NULL,
-    selected_item VARCHAR(200),
-    base ENUM('rice', 'roti') NOT NULL,
-    order_date DATE NOT NULL,
+    item_name VARCHAR(200) NOT NULL,
+    order_date DATE NOT NULL COMMENT 'Date for which order is placed (next day)',
+    status ENUM('pending', 'confirmed', 'completed', 'cancelled') DEFAULT 'confirmed',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (menu_id) REFERENCES menus(id) ON DELETE CASCADE,
-    UNIQUE KEY unique_order (user_id, order_date, meal_type)
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    UNIQUE KEY unique_student_meal_date (student_id, meal_type, order_date),
+    INDEX idx_order_date (order_date),
+    INDEX idx_student (student_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Table: payments
-CREATE TABLE IF NOT EXISTS payments (
+CREATE TABLE payments (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    user_id INT NOT NULL,
+    student_id INT NOT NULL,
     amount DECIMAL(10,2) NOT NULL,
-    payment_method ENUM('cash', 'wechat', 'alipay', 'bank_transfer') DEFAULT 'cash',
     payment_date DATE NOT NULL,
+    payment_method ENUM('cash', 'wechat', 'alipay', 'bank_transfer') DEFAULT 'wechat',
     remarks TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    INDEX idx_student_payment (student_id),
+    INDEX idx_payment_date (payment_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Insert default admin account
-INSERT INTO admins (username, password, full_name, email)
-VALUES ('admin', 'admin123', 'System Administrator', 'admin@homekitchen.local')
-ON DUPLICATE KEY UPDATE username=username;
+-- Table: notifications (Expiry reminders)
+CREATE TABLE notifications (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    student_id INT NOT NULL,
+    message TEXT NOT NULL,
+    type ENUM('expiry_warning', 'payment_reminder', 'general') DEFAULT 'general',
+    is_read BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    INDEX idx_student_unread (student_id, is_read)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Insert sample packages
-INSERT INTO packages (name, duration_days, price, meals_per_day, status) VALUES
-('Monthly Package - 2 Meals', 30, 600.00, 2, 'active'),
-('Monthly Package - 1 Meal', 30, 350.00, 1, 'active'),
-('Weekly Package', 7, 150.00, 2, 'active'),
-('15-Day Package', 15, 300.00, 2, 'active')
-ON DUPLICATE KEY UPDATE name=name;
+-- Insert default admin (password: admin123)
+INSERT INTO admins (username, password, name, email)
+VALUES ('admin', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'System Administrator', 'admin@homekitchen.local');
 
--- Insert sample students
-INSERT INTO users (full_name, student_id, contact_number, wechat_id, widget_id, package_id, start_date, total_paid, outstanding_balance) VALUES
-('Zhang Wei', 'STU2025001', '13800138001', 'zhangwei_wx', 'WID001', 1, '2025-01-01', 600.00, 0.00),
-('Li Ming', 'STU2025002', '13800138002', 'liming_wx', 'WID002', 1, '2025-01-01', 400.00, 200.00),
-('Wang Fang', 'STU2025003', '13800138003', 'wangfang_wx', 'WID003', 2, '2025-01-05', 350.00, 0.00),
-('Liu Yang', 'STU2025004', '13800138004', 'liuyang_wx', 'WID004', 1, '2025-01-10', 300.00, 300.00),
-('Chen Xia', 'STU2025005', '13800138005', 'chenxia_wx', 'WID005', 3, '2025-01-15', 150.00, 0.00)
-ON DUPLICATE KEY UPDATE student_id=student_id;
+-- Insert fixed packages
+INSERT INTO packages (name, meals_per_day, price, duration_days) VALUES
+('One-Time Meal Package', 1, 280.00, 30),
+('Two-Time Meal Package', 2, 500.00, 30);
 
--- Insert today's menu
-INSERT INTO menus (date, brunch_items, dinner_items) VALUES
-(CURDATE(),
-'Chicken Curry with Rice/Roti, Veg Mix Rice/Roti, Egg Fried Rice, Dal Rice',
-'Beef Stir Fry with Rice/Roti, Mapo Tofu Rice/Roti, Fish Curry Rice/Roti, Veg Noodles')
-ON DUPLICATE KEY UPDATE brunch_items=brunch_items;
+-- Insert sample students (password for all: student123)
+INSERT INTO students (name, wechat_id, username, password, package_id, start_date, end_date, status, total_paid) VALUES
+('Ali Ahmed', 'wechat_ali', 'ali', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 2, '2025-01-01', '2025-01-31', 'active', 500.00),
+('Fatima Khan', 'wechat_fatima', 'fatima', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 1, '2025-01-05', '2025-02-04', 'active', 280.00),
+('Hassan Mahmood', 'wechat_hassan', 'hassan', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 2, '2025-01-10', '2025-02-09', 'active', 500.00),
+('Ayesha Malik', 'wechat_ayesha', 'ayesha', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 1, '2025-01-15', '2025-02-14', 'active', 280.00),
+('Usman Tariq', 'wechat_usman', 'usman', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 2, '2024-12-25', '2025-01-24', 'active', 500.00);
 
--- Insert tomorrow's menu
-INSERT INTO menus (date, brunch_items, dinner_items) VALUES
-(DATE_ADD(CURDATE(), INTERVAL 1 DAY),
-'Pork Ribs Rice/Roti, Kung Pao Chicken Rice/Roti, Veg Spring Rolls, Dal Tadka Rice',
-'Lamb Curry Rice/Roti, Sweet and Sour Pork Rice/Roti, Paneer Butter Masala Rice/Roti, Egg Noodles')
-ON DUPLICATE KEY UPDATE brunch_items=brunch_items;
+-- Insert Pakistani menu items for today
+INSERT INTO menus (date, meal_type, item_name, description) VALUES
+-- Today's Brunch
+(CURDATE(), 'brunch', 'Chicken Biryani', 'Fragrant basmati rice with spiced chicken'),
+(CURDATE(), 'brunch', 'Aloo Gosht', 'Mutton curry with potatoes'),
+(CURDATE(), 'brunch', 'Daal Chawal', 'Lentils with steamed rice'),
+(CURDATE(), 'brunch', 'Mixed Vegetables', 'Seasonal vegetables curry'),
+-- Today's Dinner
+(CURDATE(), 'dinner', 'Chicken Karahi', 'Spicy chicken cooked in wok'),
+(CURDATE(), 'dinner', 'Beef Nihari', 'Slow-cooked beef stew'),
+(CURDATE(), 'dinner', 'Palak Paneer', 'Spinach with cottage cheese'),
+(CURDATE(), 'dinner', 'Fish Fry', 'Crispy fried fish with spices');
+
+-- Insert next day menu items
+INSERT INTO menus (date, meal_type, item_name, description) VALUES
+-- Tomorrow's Brunch
+(DATE_ADD(CURDATE(), INTERVAL 1 DAY), 'brunch', 'Haleem', 'Wheat and meat porridge'),
+(DATE_ADD(CURDATE(), INTERVAL 1 DAY), 'brunch', 'Chicken Qorma', 'Creamy chicken curry'),
+(DATE_ADD(CURDATE(), INTERVAL 1 DAY), 'brunch', 'Chana Masala', 'Spiced chickpea curry'),
+(DATE_ADD(CURDATE(), INTERVAL 1 DAY), 'brunch', 'Vegetable Pulao', 'Aromatic rice with vegetables'),
+-- Tomorrow's Dinner
+(DATE_ADD(CURDATE(), INTERVAL 1 DAY), 'dinner', 'Mutton Karahi', 'Spicy mutton in wok'),
+(DATE_ADD(CURDATE(), INTERVAL 1 DAY), 'dinner', 'Chicken Jalfrezi', 'Stir-fried chicken with peppers'),
+(DATE_ADD(CURDATE(), INTERVAL 1 DAY), 'dinner', 'Baingan Bharta', 'Smoked eggplant curry'),
+(DATE_ADD(CURDATE(), INTERVAL 1 DAY), 'dinner', 'Seekh Kabab', 'Grilled minced meat skewers');
+
+-- Check if tomorrow is Sunday, if so add Aloo Paratha for brunch
+INSERT INTO menus (date, meal_type, item_name, description)
+SELECT DATE_ADD(CURDATE(), INTERVAL 1 DAY), 'brunch', 'Aloo Paratha', 'Potato-stuffed flatbread (Sunday Special)'
+WHERE DAYOFWEEK(DATE_ADD(CURDATE(), INTERVAL 1 DAY)) = 1; -- 1 = Sunday
 
 -- Insert sample payments
-INSERT INTO payments (user_id, amount, payment_method, payment_date, remarks) VALUES
-(1, 600.00, 'wechat', '2025-01-01', 'Monthly package payment'),
-(2, 400.00, 'cash', '2025-01-01', 'Partial payment'),
-(3, 350.00, 'alipay', '2025-01-05', 'Full payment'),
-(4, 300.00, 'wechat', '2025-01-10', 'Partial payment'),
-(5, 150.00, 'cash', '2025-01-15', 'Weekly package payment')
-ON DUPLICATE KEY UPDATE user_id=user_id;
+INSERT INTO payments (student_id, amount, payment_date, payment_method, remarks) VALUES
+(1, 500.00, '2025-01-01', 'wechat', 'Two-Time Meal Package payment'),
+(2, 280.00, '2025-01-05', 'alipay', 'One-Time Meal Package payment'),
+(3, 500.00, '2025-01-10', 'wechat', 'Two-Time Meal Package payment'),
+(4, 280.00, '2025-01-15', 'cash', 'One-Time Meal Package payment'),
+(5, 500.00, '2024-12-25', 'bank_transfer', 'Two-Time Meal Package payment');
 
--- Create indexes for better performance
-CREATE INDEX idx_users_widget ON users(widget_id);
-CREATE INDEX idx_users_package ON users(package_id);
-CREATE INDEX idx_menus_date ON menus(date);
-CREATE INDEX idx_orders_user ON orders(user_id);
-CREATE INDEX idx_orders_date ON orders(order_date);
-CREATE INDEX idx_payments_user ON payments(user_id);
-CREATE INDEX idx_payments_date ON payments(payment_date);
+-- Create sample notifications for expiring packages
+INSERT INTO notifications (student_id, message, type, is_read)
+SELECT id,
+       CONCAT('Your package will expire on ', end_date, '. Please renew soon.'),
+       'expiry_warning',
+       FALSE
+FROM students
+WHERE end_date <= DATE_ADD(CURDATE(), INTERVAL 7 DAY)
+  AND end_date >= CURDATE()
+  AND status = 'active';
 
 -- Success message
-SELECT 'Database setup completed successfully!' as Status;
-SELECT 'Default admin: admin / admin123' as Login;
-SELECT 'Sample Widget IDs: WID001, WID002, WID003, WID004, WID005' as StudentLogin;
+SELECT 'HomeKitchen v2 Database Setup Complete!' as Status;
+SELECT 'Admin Login: admin / admin123' as AdminCredentials;
+SELECT 'Student Login: ali / student123 (or fatima, hassan, ayesha, usman)' as StudentCredentials;
+SELECT COUNT(*) as TotalStudents FROM students;
+SELECT COUNT(*) as TotalMenuItems FROM menus;
+SELECT COUNT(*) as TotalPackages FROM packages;

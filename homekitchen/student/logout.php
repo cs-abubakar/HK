@@ -1,7 +1,11 @@
 <?php
+/**
+ * Student Logout
+ */
 require_once '../config/config.php';
 require_once '../config/session.php';
 require_once '../includes/auth.php';
 
 studentLogout();
-redirect('../index.php?success=Logged out successfully');
+header("Location: /student/login.php?success=Logged out successfully");
+exit;
